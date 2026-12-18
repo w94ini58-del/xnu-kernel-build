@@ -16,27 +16,41 @@ jobs:
           sw_vers
           uname -m
           xcodebuild -version | head -2
-          /usr/bin/xcrun --sdk iphoneos --show-sdk-path
+          /usr/bin/xcrun --sdk iphoneos --show-sdk-path || echo "no iphoneos sdk"
           df -h / | tail -1
 
-      - name: Homebrew 工具与 TOOLS 目录
+      - name: 装 Homebrew 工具
         run: |
-          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 2>&1 | tail -5
+          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 || brew install bash gawk gnu-sed coreutils sevenzip python@3.12
+          for b in bash gawk gsed 7zz python3.12; do
+            if [ -x "/opt/homebrew/bin/$b" ]; then echo "ok /opt/homebrew/bin/$b"; else echo "MISSING /opt/homebrew/bin/$b"; fi
+          done
+
+      - name: 组 TOOLS 目录
+        run: |
           T="$HOME/dk/tools/bin"
           mkdir -p "$T"
-          ln -sf /opt/homebrew/bin/bash       "$T/bash"
-          ln -sf /opt/homebrew/bin/gawk       "$T/gawk"
-          ln -sf /opt/homebrew/bin/gsed       "$T/sed"
-          ln -sf /opt/homebrew/bin/python3.12 "$T/python3"
-          ln -sf /opt/homebrew/bin/7zz        "$T/7z"
-          python3.12 -m pip install --quiet cryptography
-          "$T/bash" --version | head -1
-          "$T/gawk" --version | head -1
-          "$T/7z" | head -2 | tail -1
-          "$T/python3" -c 'import cryptography; print("cryptography", cryptography.__version__)'
+          for pair in bash:/opt/homebrew/bin/bash gawk:/opt/homebrew/bin/gawk sed:/opt/homebrew/bin/gsed python3:/opt/homebrew/bin/python3.12 7z:/opt/homebrew/bin/7zz; do
+            name=${pair%%:*}
+            src=${pair#*:}
+            if [ -x "$src" ]; then ln -sf "$src" "$T/$name"; echo "link $name"; else echo "skip $name ($src)"; fi
+          done
+          "$T/python3" -m pip install --quiet cryptography 2>/dev/null \
+            || "$T/python3" -m pip install --quiet --break-system-packages cryptography 2>&1 | tail -3 \
+            || echo "pip 未成功，但先继续"
+          "$T/python3" -c "import cryptography; print('cryptography', cryptography.__version__)" || echo "cryptography 缺"
+          "$T/bash" --version | head -1 || true
+          "$T/gawk" --version | head -1 || true
+          ls -l "$T"
 
       - name: 取 xnu-uefi
         run: git clone --branch v0.8.0 --depth 1 https://github.com/oosexgang/xnu-uefi.git
+
+      - name: prepare.sh check
+        working-directory: xnu-uefi
+        env:
+          TOOLS: /Users/runner/dk/tools/bin
+        run: tools/ios/prepare.sh --check || true
 
       - name: prepare.sh
         working-directory: xnu-uefi
@@ -53,12 +67,14 @@ jobs:
       - name: 产物盘点
         if: always()
         run: |
-          echo "== darwin_kernel 体积 =="
+          echo "== 体积 =="
           du -sh "$HOME/darwin_kernel" 2>/dev/null || true
-          echo "== BUILD/obj 下的内核 =="
+          echo "== BUILD/obj =="
           find "$HOME/darwin_kernel/xnu-12377-darwin/BUILD/obj" -maxdepth 3 -type f 2>/dev/null | head -40
-          echo "== 镜像与设备包 =="
+          echo "== devices =="
           find "$HOME/darwin_kernel/devices" -maxdepth 3 -type f 2>/dev/null | head -20
+          echo "== 磁盘 =="
+          df -h / | tail -1
 
       - name: 上传产物
         if: always()
