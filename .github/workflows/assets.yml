@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  BPATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
 jobs:
   assets:
     runs-on: macos-15
@@ -22,13 +25,14 @@ jobs:
           /usr/bin/xcrun --sdk iphoneos --show-sdk-path 2>&1 | tee -a "$HOME/logs/machine.log"
           df -h / | tail -1 | tee -a "$HOME/logs/machine.log"
 
-      - name: 装工具
+      - name: 装工具（补 meson / ninja / coreutils）
         run: |
           set +e
-          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 bison flex > "$HOME/logs/brew.log" 2>&1
+          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 bison flex meson ninja cmake pkg-config > "$HOME/logs/brew.log" 2>&1
           echo "brew=$?" >> "$HOME/logs/rc.txt"
-          for b in bash gawk gsed 7zz python3.12; do
-            [ -x "/opt/homebrew/bin/$b" ] && echo "ok $b" || echo "MISSING $b"
+          for b in bash gawk gsed 7zz python3.12 meson ninja sha256sum; do
+            p=$(PATH=$BPATH command -v $b 2>/dev/null)
+            if [ -n "$p" ]; then echo "ok $b -> $p"; else echo "MISSING $b"; fi
           done | tee -a "$HOME/logs/machine.log"
           tail -5 "$HOME/logs/brew.log"
 
@@ -43,7 +47,6 @@ jobs:
           done
           "$T/python3" -m pip install --quiet cryptography 2>/dev/null || "$T/python3" -m pip install --quiet --break-system-packages cryptography
           "$T/python3" -c "import cryptography; print('cryptography', cryptography.__version__)"
-          ls -l "$T"
 
       - name: 取 xnu-uefi
         run: git clone --branch v0.8.0 --depth 1 https://github.com/oosexgang/xnu-uefi.git
@@ -52,6 +55,7 @@ jobs:
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
+          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
         run: |
           set +e
           tools/ios/prepare.sh > "$HOME/logs/prepare.log" 2>&1
@@ -62,34 +66,34 @@ jobs:
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
-          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
         run: |
           set +e
           bash tools/ios/build.sh kernel > "$HOME/logs/kernel.log" 2>&1
           echo "kernel=$?" >> "$HOME/logs/rc.txt"
-          tail -15 "$HOME/logs/kernel.log"
+          tail -8 "$HOME/logs/kernel.log"
 
       - name: Wi-Fi
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
-          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
         run: |
           set +e
           bash tools/ios/build.sh wifi > "$HOME/logs/wifi.log" 2>&1
           echo "wifi=$?" >> "$HOME/logs/rc.txt"
-          tail -15 "$HOME/logs/wifi.log"
+          tail -12 "$HOME/logs/wifi.log"
 
       - name: Metal
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
-          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
         run: |
           set +e
           bash tools/ios/build.sh metal > "$HOME/logs/metal.log" 2>&1
           echo "metal=$?" >> "$HOME/logs/rc.txt"
-          tail -15 "$HOME/logs/metal.log"
+          tail -12 "$HOME/logs/metal.log"
 
       - name: 收集产物
         if: always()
@@ -98,13 +102,12 @@ jobs:
           O="$HOME/out"
           mkdir -p "$O"
           du -sh "$HOME/darwin_kernel" > "$HOME/logs/tree.log" 2>&1
-          find "$HOME/darwin_kernel" -maxdepth 2 -type d >> "$HOME/logs/tree.log" 2>&1
           cp -R "$HOME/darwin_kernel/xnu-12377-darwin/BUILD/obj" "$O/obj" 2>/dev/null
           cp -R "$HOME/darwin_kernel/devices" "$O/devices" 2>/dev/null
-          find "$HOME/darwin_kernel" -maxdepth 5 -type f \( -name '*.dylib' -o -name '*.bin' -o -name '*.img' -o -name '*.elf' -o -name '*.payload' \) 2>/dev/null | head -80 | while read -r f; do cp "$f" "$O/" 2>/dev/null; done
+          find "$HOME/darwin_kernel" -maxdepth 5 -type f \( -name '*.dylib' -o -name '*.bin' -o -name '*.img' -o -name '*.elf' -o -name '*.payload' -o -name '*.metallib' \) 2>/dev/null | head -80 | while read -r f; do cp "$f" "$O/" 2>/dev/null; done
           du -sh "$O" >> "$HOME/logs/tree.log" 2>&1
           ls -l "$O" >> "$HOME/logs/tree.log" 2>&1
-          tail -30 "$HOME/logs/tree.log"
+          tail -20 "$HOME/logs/tree.log"
 
       - name: 写报告并提交
         if: always()
@@ -121,7 +124,7 @@ jobs:
             echo '```'
             cat "$HOME/logs/machine.log" 2>/dev/null
             echo '```'
-            for f in kernel wifi metal prepare; do
+            for f in kernel wifi metal prepare brew; do
               echo "## $f 尾部"
               echo '```'
               tail -40 "$HOME/logs/$f.log" 2>/dev/null
@@ -129,7 +132,7 @@ jobs:
             done
             echo "## 产物"
             echo '```'
-            tail -40 "$HOME/logs/tree.log" 2>/dev/null
+            tail -30 "$HOME/logs/tree.log" 2>/dev/null
             echo '```'
           } > "$R"
           git config user.name "ci"
