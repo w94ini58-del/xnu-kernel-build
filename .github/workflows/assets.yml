@@ -6,85 +6,145 @@ on:
       - '.github/workflows/assets.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   assets:
     runs-on: macos-15
     timeout-minutes: 330
     steps:
+      - uses: actions/checkout@v4
+
       - name: 机器信息
         run: |
-          sw_vers
-          /usr/bin/xcrun --sdk iphoneos --show-sdk-path || echo "no iphoneos sdk"
-          df -h / | tail -1
+          mkdir -p "$HOME/logs"
+          sw_vers | tee "$HOME/logs/machine.log"
+          /usr/bin/xcrun --sdk iphoneos --show-sdk-path 2>&1 | tee -a "$HOME/logs/machine.log"
+          df -h / | tail -1 | tee -a "$HOME/logs/machine.log"
 
-      - name: 装工具（含 Mesa 需要的 bison 3 / flex）
+      - name: 装工具
         run: |
-          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 bison flex || true
+          set +e
+          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 bison flex > "$HOME/logs/brew.log" 2>&1
+          echo "brew=$?" >> "$HOME/logs/rc.txt"
           for b in bash gawk gsed 7zz python3.12; do
             [ -x "/opt/homebrew/bin/$b" ] && echo "ok $b" || echo "MISSING $b"
-          done
+          done | tee -a "$HOME/logs/machine.log"
+          tail -5 "$HOME/logs/brew.log"
 
-      - name: 组 TOOLS 目录
+      - name: 组 TOOLS
         run: |
+          set +e
           T="$HOME/dk/tools/bin"
           mkdir -p "$T"
           for pair in bash:/opt/homebrew/bin/bash gawk:/opt/homebrew/bin/gawk sed:/opt/homebrew/bin/gsed python3:/opt/homebrew/bin/python3.12 7z:/opt/homebrew/bin/7zz; do
-            n=${pair%%:*}; s=${pair#*:}; [ -x "$s" ] && ln -sf "$s" "$T/$n" && echo "link $n" || echo "skip $n"
+            n=${pair%%:*}; s=${pair#*:}
+            if [ -x "$s" ]; then ln -sf "$s" "$T/$n"; echo "link $n"; else echo "skip $n"; fi
           done
-          "$T/python3" -m pip install --quiet cryptography 2>/dev/null || "$T/python3" -m pip install --quiet --break-system-packages cryptography || echo "pip 未成功"
-          "$T/python3" -c "import cryptography; print('cryptography', cryptography.__version__)" || true
+          "$T/python3" -m pip install --quiet cryptography 2>/dev/null || "$T/python3" -m pip install --quiet --break-system-packages cryptography
+          "$T/python3" -c "import cryptography; print('cryptography', cryptography.__version__)"
+          ls -l "$T"
 
       - name: 取 xnu-uefi
         run: git clone --branch v0.8.0 --depth 1 https://github.com/oosexgang/xnu-uefi.git
 
-      - name: prepare.sh
+      - name: prepare
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
-        run: tools/ios/prepare.sh
+        run: |
+          set +e
+          tools/ios/prepare.sh > "$HOME/logs/prepare.log" 2>&1
+          echo "prepare=$?" >> "$HOME/logs/rc.txt"
+          tail -8 "$HOME/logs/prepare.log"
 
       - name: 内核
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
           PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-        run: bash tools/ios/build.sh kernel
+        run: |
+          set +e
+          bash tools/ios/build.sh kernel > "$HOME/logs/kernel.log" 2>&1
+          echo "kernel=$?" >> "$HOME/logs/rc.txt"
+          tail -15 "$HOME/logs/kernel.log"
 
-      - name: Wi-Fi（ath11k，需内核先成）
+      - name: Wi-Fi
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
           PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-        run: bash tools/ios/build.sh wifi 2>&1 | tail -40 || echo "wifi 步骤失败（不阻断）"
+        run: |
+          set +e
+          bash tools/ios/build.sh wifi > "$HOME/logs/wifi.log" 2>&1
+          echo "wifi=$?" >> "$HOME/logs/rc.txt"
+          tail -15 "$HOME/logs/wifi.log"
 
-      - name: Metal 引擎（Arcturus）
+      - name: Metal
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
           PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-        run: bash tools/ios/build.sh metal 2>&1 | tail -40 || echo "metal 步骤失败（不阻断）"
+        run: |
+          set +e
+          bash tools/ios/build.sh metal > "$HOME/logs/metal.log" 2>&1
+          echo "metal=$?" >> "$HOME/logs/rc.txt"
+          tail -15 "$HOME/logs/metal.log"
 
       - name: 收集产物
         if: always()
         run: |
+          set +e
           O="$HOME/out"
           mkdir -p "$O"
-          du -sh "$HOME/darwin_kernel" 2>/dev/null || true
-          find "$HOME/darwin_kernel" -maxdepth 2 -type d 2>/dev/null | head -30
-          cp -R "$HOME/darwin_kernel/xnu-12377-darwin/BUILD/obj" "$O/obj" 2>/dev/null || true
-          cp -R "$HOME/darwin_kernel/devices" "$O/devices" 2>/dev/null || true
-          find "$HOME/darwin_kernel" -maxdepth 5 -type f \( -name '*.dylib' -o -name '*.bin' -o -name '*.img' -o -name '*.elf' -o -name '*.payload' \) 2>/dev/null | head -60 | while read -r f; do cp "$f" "$O/" 2>/dev/null || true; done
-          du -sh "$O" 2>/dev/null || true
-          find "$O" -maxdepth 2 -type f 2>/dev/null | head -40
-          df -h / | tail -1
+          du -sh "$HOME/darwin_kernel" > "$HOME/logs/tree.log" 2>&1
+          find "$HOME/darwin_kernel" -maxdepth 2 -type d >> "$HOME/logs/tree.log" 2>&1
+          cp -R "$HOME/darwin_kernel/xnu-12377-darwin/BUILD/obj" "$O/obj" 2>/dev/null
+          cp -R "$HOME/darwin_kernel/devices" "$O/devices" 2>/dev/null
+          find "$HOME/darwin_kernel" -maxdepth 5 -type f \( -name '*.dylib' -o -name '*.bin' -o -name '*.img' -o -name '*.elf' -o -name '*.payload' \) 2>/dev/null | head -80 | while read -r f; do cp "$f" "$O/" 2>/dev/null; done
+          du -sh "$O" >> "$HOME/logs/tree.log" 2>&1
+          ls -l "$O" >> "$HOME/logs/tree.log" 2>&1
+          tail -30 "$HOME/logs/tree.log"
+
+      - name: 写报告并提交
+        if: always()
+        run: |
+          set +e
+          mkdir -p reports
+          R="reports/run-${{ github.run_number }}.md"
+          {
+            echo "# run #${{ github.run_number }}  ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+            echo '```'
+            cat "$HOME/logs/rc.txt" 2>/dev/null
+            echo '```'
+            echo "## 机器"
+            echo '```'
+            cat "$HOME/logs/machine.log" 2>/dev/null
+            echo '```'
+            for f in kernel wifi metal prepare; do
+              echo "## $f 尾部"
+              echo '```'
+              tail -40 "$HOME/logs/$f.log" 2>/dev/null
+              echo '```'
+            done
+            echo "## 产物"
+            echo '```'
+            tail -40 "$HOME/logs/tree.log" 2>/dev/null
+            echo '```'
+          } > "$R"
+          git config user.name "ci"
+          git config user.email "ci@local"
+          git add "$R"
+          git commit -m "report: run ${{ github.run_number }}" || echo "nothing to commit"
+          git push || echo "push 失败"
 
       - name: 上传
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: assets-run-${{ github.run_number }}
-          path: /Users/runner/out
+          path: |
+            /Users/runner/out
+            /Users/runner/logs
           if-no-files-found: warn
           retention-days: 7
