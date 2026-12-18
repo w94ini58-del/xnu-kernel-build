@@ -1,6 +1,9 @@
 name: assets
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/assets.yml'
 
 permissions:
   contents: read
@@ -54,30 +57,25 @@ jobs:
         env:
           TOOLS: /Users/runner/dk/tools/bin
           PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-        run: |
-          bash tools/ios/build.sh wifi 2>&1 | tail -40 || echo "wifi 步骤失败（不阻断后面）"
+        run: bash tools/ios/build.sh wifi 2>&1 | tail -40 || echo "wifi 步骤失败（不阻断）"
 
       - name: Metal 引擎（Arcturus）
         working-directory: xnu-uefi
         env:
           TOOLS: /Users/runner/dk/tools/bin
           PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-        run: |
-          bash tools/ios/build.sh metal 2>&1 | tail -40 || echo "metal 步骤失败（不阻断后面）"
+        run: bash tools/ios/build.sh metal 2>&1 | tail -40 || echo "metal 步骤失败（不阻断）"
 
       - name: 收集产物
         if: always()
         run: |
           O="$HOME/out"
           mkdir -p "$O"
-          echo "== darwin_kernel 体积 =="
           du -sh "$HOME/darwin_kernel" 2>/dev/null || true
-          echo "== 目录结构 =="
           find "$HOME/darwin_kernel" -maxdepth 2 -type d 2>/dev/null | head -30
           cp -R "$HOME/darwin_kernel/xnu-12377-darwin/BUILD/obj" "$O/obj" 2>/dev/null || true
           cp -R "$HOME/darwin_kernel/devices" "$O/devices" 2>/dev/null || true
           find "$HOME/darwin_kernel" -maxdepth 5 -type f \( -name '*.dylib' -o -name '*.bin' -o -name '*.img' -o -name '*.elf' -o -name '*.payload' \) 2>/dev/null | head -60 | while read -r f; do cp "$f" "$O/" 2>/dev/null || true; done
-          echo "== 收集结果 =="
           du -sh "$O" 2>/dev/null || true
           find "$O" -maxdepth 2 -type f 2>/dev/null | head -40
           df -h / | tail -1
