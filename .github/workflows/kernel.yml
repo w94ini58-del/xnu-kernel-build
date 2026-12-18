@@ -1,0 +1,72 @@
+name: kernel
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: macos-15
+    timeout-minutes: 330
+    steps:
+      - name: 机器信息
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version | head -2
+          /usr/bin/xcrun --sdk iphoneos --show-sdk-path
+          df -h / | tail -1
+
+      - name: Homebrew 工具与 TOOLS 目录
+        run: |
+          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 2>&1 | tail -5
+          T="$HOME/dk/tools/bin"
+          mkdir -p "$T"
+          ln -sf /opt/homebrew/bin/bash       "$T/bash"
+          ln -sf /opt/homebrew/bin/gawk       "$T/gawk"
+          ln -sf /opt/homebrew/bin/gsed       "$T/sed"
+          ln -sf /opt/homebrew/bin/python3.12 "$T/python3"
+          ln -sf /opt/homebrew/bin/7zz        "$T/7z"
+          python3.12 -m pip install --quiet cryptography
+          "$T/bash" --version | head -1
+          "$T/gawk" --version | head -1
+          "$T/7z" | head -2 | tail -1
+          "$T/python3" -c 'import cryptography; print("cryptography", cryptography.__version__)'
+
+      - name: 取 xnu-uefi
+        run: git clone --branch v0.8.0 --depth 1 https://github.com/oosexgang/xnu-uefi.git
+
+      - name: prepare.sh
+        working-directory: xnu-uefi
+        env:
+          TOOLS: /Users/runner/dk/tools/bin
+        run: tools/ios/prepare.sh
+
+      - name: 编译内核
+        working-directory: xnu-uefi
+        env:
+          TOOLS: /Users/runner/dk/tools/bin
+        run: bash tools/ios/build.sh kernel
+
+      - name: 产物盘点
+        if: always()
+        run: |
+          echo "== darwin_kernel 体积 =="
+          du -sh "$HOME/darwin_kernel" 2>/dev/null || true
+          echo "== BUILD/obj 下的内核 =="
+          find "$HOME/darwin_kernel/xnu-12377-darwin/BUILD/obj" -maxdepth 3 -type f 2>/dev/null | head -40
+          echo "== 镜像与设备包 =="
+          find "$HOME/darwin_kernel/devices" -maxdepth 3 -type f 2>/dev/null | head -20
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-run-${{ github.run_number }}
+          path: |
+            /Users/runner/darwin_kernel/xnu-12377-darwin/BUILD/obj/**
+            /Users/runner/darwin_kernel/devices/**
+          if-no-files-found: warn
+          retention-days: 7
