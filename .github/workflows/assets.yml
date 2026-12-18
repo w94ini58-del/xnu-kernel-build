@@ -1,0 +1,92 @@
+name: assets
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    runs-on: macos-15
+    timeout-minutes: 330
+    steps:
+      - name: 机器信息
+        run: |
+          sw_vers
+          /usr/bin/xcrun --sdk iphoneos --show-sdk-path || echo "no iphoneos sdk"
+          df -h / | tail -1
+
+      - name: 装工具（含 Mesa 需要的 bison 3 / flex）
+        run: |
+          brew install bash gawk gnu-sed coreutils sevenzip python@3.12 bison flex || true
+          for b in bash gawk gsed 7zz python3.12; do
+            [ -x "/opt/homebrew/bin/$b" ] && echo "ok $b" || echo "MISSING $b"
+          done
+
+      - name: 组 TOOLS 目录
+        run: |
+          T="$HOME/dk/tools/bin"
+          mkdir -p "$T"
+          for pair in bash:/opt/homebrew/bin/bash gawk:/opt/homebrew/bin/gawk sed:/opt/homebrew/bin/gsed python3:/opt/homebrew/bin/python3.12 7z:/opt/homebrew/bin/7zz; do
+            n=${pair%%:*}; s=${pair#*:}; [ -x "$s" ] && ln -sf "$s" "$T/$n" && echo "link $n" || echo "skip $n"
+          done
+          "$T/python3" -m pip install --quiet cryptography 2>/dev/null || "$T/python3" -m pip install --quiet --break-system-packages cryptography || echo "pip 未成功"
+          "$T/python3" -c "import cryptography; print('cryptography', cryptography.__version__)" || true
+
+      - name: 取 xnu-uefi
+        run: git clone --branch v0.8.0 --depth 1 https://github.com/oosexgang/xnu-uefi.git
+
+      - name: prepare.sh
+        working-directory: xnu-uefi
+        env:
+          TOOLS: /Users/runner/dk/tools/bin
+        run: tools/ios/prepare.sh
+
+      - name: 内核
+        working-directory: xnu-uefi
+        env:
+          TOOLS: /Users/runner/dk/tools/bin
+          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+        run: bash tools/ios/build.sh kernel
+
+      - name: Wi-Fi（ath11k，需内核先成）
+        working-directory: xnu-uefi
+        env:
+          TOOLS: /Users/runner/dk/tools/bin
+          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+        run: |
+          bash tools/ios/build.sh wifi 2>&1 | tail -40 || echo "wifi 步骤失败（不阻断后面）"
+
+      - name: Metal 引擎（Arcturus）
+        working-directory: xnu-uefi
+        env:
+          TOOLS: /Users/runner/dk/tools/bin
+          PATH: /opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+        run: |
+          bash tools/ios/build.sh metal 2>&1 | tail -40 || echo "metal 步骤失败（不阻断后面）"
+
+      - name: 收集产物
+        if: always()
+        run: |
+          O="$HOME/out"
+          mkdir -p "$O"
+          echo "== darwin_kernel 体积 =="
+          du -sh "$HOME/darwin_kernel" 2>/dev/null || true
+          echo "== 目录结构 =="
+          find "$HOME/darwin_kernel" -maxdepth 2 -type d 2>/dev/null | head -30
+          cp -R "$HOME/darwin_kernel/xnu-12377-darwin/BUILD/obj" "$O/obj" 2>/dev/null || true
+          cp -R "$HOME/darwin_kernel/devices" "$O/devices" 2>/dev/null || true
+          find "$HOME/darwin_kernel" -maxdepth 5 -type f \( -name '*.dylib' -o -name '*.bin' -o -name '*.img' -o -name '*.elf' -o -name '*.payload' \) 2>/dev/null | head -60 | while read -r f; do cp "$f" "$O/" 2>/dev/null || true; done
+          echo "== 收集结果 =="
+          du -sh "$O" 2>/dev/null || true
+          find "$O" -maxdepth 2 -type f 2>/dev/null | head -40
+          df -h / | tail -1
+
+      - name: 上传
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-run-${{ github.run_number }}
+          path: /Users/runner/out
+          if-no-files-found: warn
+          retention-days: 7
